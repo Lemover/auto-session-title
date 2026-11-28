@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
+import { generateTaskTitle } from "./server/dsh-title.ts";
 import { directoryLabel, formatTitle, readPrompt } from "./server/title.ts";
 import { confirmTitle, previewTitle } from "./shared/title-rpc.ts";
 
@@ -29,44 +30,49 @@ function readState(value: unknown): TitleState | undefined {
   }
 }
 
-async function readRecentPrompts(timeline: AgentHandle["timeline"], previous: TitleState | undefined) {
+async function readConversation(
+  timeline: AgentHandle["timeline"], previous: TitleState | undefined, signal: AbortSignal,
+) {
   let cursor: TimelineOptions["cursor"];
   let directory: string | null | undefined;
   let task: string | null = null;
-
-  function result() {
-    return {
-      directory: directory === undefined ? previous?.directory ?? null : directory,
-      task: task ?? previous?.task ?? null,
-    };
-  }
+  const prompts: string[] = [];
 
   for (;;) {
+    signal.throwIfAborted();
     const page = await timeline.refetch({
       direction: cursor ? "before" : "tail",
       limit: 64,
       projection: "projected",
       ...(cursor ? { cursor } : {}),
     });
-    if (page.error || (cursor && page.reset)) throw new Error("Could not read a stable conversation timeline.");
-    const { epoch } = page;
+    if (page.error || (cursor && (page.reset || page.epoch !== cursor.epoch))) {
+      throw new Error("Could not read a stable conversation timeline.");
+    }
 
     for (const entry of [...page.entries].reverse()) {
       if (entry.item.type !== "user_message") continue;
-      if (previous?.epoch === epoch && entry.seqEnd <= previous.sequence) return result();
-      const prompt = readPrompt(entry.item.text);
-      if (directory === undefined) directory = prompt.directory;
-      task ??= prompt.task;
-      if (directory !== undefined && task) return result();
+      prompts.push(entry.item.text);
+      if (directory === undefined || task === null) {
+        const prompt = readPrompt(entry.item.text);
+        if (directory === undefined) directory = prompt.directory;
+        task ??= prompt.task;
+      }
     }
 
-    if (!page.hasOlder) return result();
+    if (!page.hasOlder) break;
     const next = page.startCursor;
     if (!next || (cursor && (next.epoch !== cursor.epoch || next.seq >= cursor.seq))) {
       throw new Error("Could not advance the conversation timeline.");
     }
     cursor = next;
   }
+
+  return {
+    directory: directory === undefined ? previous?.directory ?? null : directory,
+    task: task ?? previous?.task ?? null,
+    prompts: prompts.reverse(),
+  };
 }
 
 async function renameAgent(id: string, title: string, signal: AbortSignal) {
@@ -116,19 +122,33 @@ export default function contribute(server: PluginServerContext) {
   const lifetime = new AbortController();
   const saving = new Set<string>();
 
-  server.handle(previewTitle, async (target, { paseo }) => {
+  server.handle(previewTitle, async (target, { paseo, push, signal }) => {
     const { handle, snapshot } = await currentSession(paseo, target);
     const previous = readState(snapshot.metadata?.[LEGACY_STATE_KEY]);
-    const [prompt, sidebar] = await Promise.all([
-      readRecentPrompts(handle.timeline, previous),
+    const [conversation, sidebar] = await Promise.all([
+      readConversation(handle.timeline, previous, signal),
       singleSessionWorkspace(paseo, target),
     ]);
-    const directory = prompt.directory ?? directoryLabel(snapshot.cwd) ?? "workspace";
-    return {
-      suggestion: prompt.task ? formatTitle(directory, prompt.task) : null,
+    if (signal.aborted) return;
+    const directory = conversation.directory ?? directoryLabel(snapshot.cwd) ?? "workspace";
+    let task = conversation.task;
+    let notice: string | null = null;
+    if (conversation.prompts.length > 0) {
+      try {
+        task = await generateTaskTitle(conversation.prompts, signal);
+      } catch (error) {
+        if (signal.aborted) return;
+        notice = error instanceof Error && "code" in error && error.code === "ENOENT"
+          ? "dsh was not found on the Paseo host. Using local title rules."
+          : "dsh could not generate a title. Using local title rules.";
+      }
+    }
+    await push({
+      suggestion: task ? formatTitle(directory, task) : null,
       currentTitle: snapshot.title ?? null,
       sidebarTitle: sidebar?.name ?? null,
-    };
+      notice,
+    });
   });
 
   server.handle(confirmTitle, async (input, { paseo }) => {

@@ -1,20 +1,21 @@
-import type { RpcOutput } from "@getpaseo/plugin";
-import { useRpc, type PluginButtonContentProps } from "@getpaseo/plugin/client";
+import type { SubscriptionEvent } from "@getpaseo/plugin";
+import { useRpc, useSubscription, type PluginButtonContentProps } from "@getpaseo/plugin/client";
 import { TextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { confirmTitle, MAX_TITLE_LENGTH, previewTitle } from "../shared/title-rpc.ts";
 
 type AgentPopoverProps = Extract<PluginButtonContentProps, { context: "agent" }>;
-type Preview = RpcOutput<typeof previewTitle>;
+type Preview = SubscriptionEvent<typeof previewTitle>;
 
 export function SessionTitlePopover(props: PluginButtonContentProps) {
-  return props.context === "agent" ? <TitleEditor key={props.agentId} {...props} /> : null;
+  return props.context === "agent"
+    ? <TitleEditor key={`${props.workspaceId}:${props.agentId}`} {...props} />
+    : null;
 }
 
 function TitleEditor({ agentId, workspaceId, theme, close }: AgentPopoverProps) {
   const colors = theme.colors;
-  const loadTitle = useRpc(previewTitle);
   const saveTitle = useRpc(confirmTitle);
   const toast = useToast();
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -24,19 +25,13 @@ function TitleEditor({ agentId, workspaceId, theme, close }: AgentPopoverProps) 
   const [saving, setSaving] = useState(false);
   const inFlight = useRef(false);
 
-  useEffect(() => {
-    let active = true;
-    setPreview(null);
-    setError(null);
-    void loadTitle({ agentId, workspaceId }).then((result) => {
-      if (!active) return;
-      setValue((result.suggestion ?? result.currentTitle ?? "").slice(0, MAX_TITLE_LENGTH));
-      setPreview(result);
-    }, (failure: unknown) => {
-      if (active) setError(failure instanceof Error ? failure.message : "Could not load a title suggestion.");
-    });
-    return () => { active = false; };
-  }, [agentId, workspaceId, loadTitle, retry]);
+  const loading = useSubscription(previewTitle, { agentId, workspaceId, attempt: retry }, (result) => {
+    setValue((result.suggestion ?? result.currentTitle ?? "").slice(0, MAX_TITLE_LENGTH));
+    setPreview(result);
+  });
+  const loadError = loading.status === "error" ? loading.error.message
+    : loading.status === "closed" && !preview ? "Could not load a title suggestion." : null;
+  const displayedError = error ?? loadError;
 
   async function save() {
     const title = value.trim();
@@ -62,7 +57,7 @@ function TitleEditor({ agentId, workspaceId, theme, close }: AgentPopoverProps) 
     }
   }
 
-  const retryAvailable = !preview && error !== null;
+  const retryAvailable = !preview && loadError !== null;
   const actionDisabled = !retryAvailable && (!preview || !value.trim() || saving);
 
   return (
@@ -80,13 +75,16 @@ function TitleEditor({ agentId, workspaceId, theme, close }: AgentPopoverProps) 
           selectTextOnFocus
           style={[styles.input, { color: colors.foreground, backgroundColor: colors.surface1, borderColor: colors.border }]}
         />
-      ) : error ? null : (
+      ) : loadError ? null : (
         <Text accessibilityLiveRegion="polite" style={{ color: colors.foregroundMuted }}>Finding a title...</Text>
+      )}
+      {preview?.notice && (
+        <Text accessibilityLiveRegion="polite" style={{ color: colors.foregroundMuted }}>{preview.notice}</Text>
       )}
       {preview?.sidebarTitle != null && (
         <Text style={{ color: colors.foregroundMuted }}>This also renames the sidebar entry for this workspace.</Text>
       )}
-      {error && <Text accessibilityRole="alert" style={{ color: colors.statusDanger }}>{error}</Text>}
+      {displayedError && <Text accessibilityRole="alert" style={{ color: colors.statusDanger }}>{displayedError}</Text>}
       <View style={styles.actions}>
         <Pressable accessibilityRole="button" onPress={close} disabled={saving} style={styles.button}>
           <Text style={{ color: colors.foreground }}>Cancel</Text>

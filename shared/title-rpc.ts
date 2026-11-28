@@ -1,4 +1,4 @@
-import { defineRpc } from "@getpaseo/plugin";
+import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 
 export const MAX_TITLE_LENGTH = 200;
@@ -8,13 +8,14 @@ const session = z.object({
   workspaceId: z.string().min(1),
 });
 
-export const previewTitle = defineRpc({
+export const previewTitle = defineSubscription({
   name: "title.preview",
-  input: session,
-  output: z.object({
+  input: session.extend({ attempt: z.number().int().nonnegative() }),
+  event: z.object({
     suggestion: z.string().nullable(),
     currentTitle: z.string().nullable(),
     sidebarTitle: z.string().nullable(),
+    notice: z.string().nullable(),
   }),
 });
 

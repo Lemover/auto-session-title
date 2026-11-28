@@ -1,7 +1,7 @@
 # 会话命名
 
-在会话输入框上方点击 **Session title**。插件会根据工作目录和近期任务给出一个短标题，例如 `xs-feature: 分析 commit_w_delay`。可直接编辑建议，点击 **Confirm** 后保存。
+在会话输入框上方点击 **Session title**。插件会把当前会话的全部用户 prompt 按顺序编号，交给 `dsh`。`dsh` 找出最新一组围绕同一任务的消息并起一个短标题，插件再加上目录前缀，例如 `xs-feature: 分析 commit_w_delay`。可直接编辑建议，点击 **Confirm** 后保存。
 
 在消息里写「你的工作目录是 xs-feature」即可为该会话指定目录。没有目录声明时，使用会话默认的目录名。工作区只有当前一个会话时，确认会同时更新侧栏条目。
 
-需要 Paseo 0.16.1 或更高版本，以及 daemon 主机上的 `paseo` CLI。提示词在 daemon 主机上处理。
+需要 Paseo 0.16.1 或更高版本，以及 daemon 主机上的 `paseo` CLI。配置好 `dsh headless` 后，点击按钮时用户 prompt 会发给 `dsh` 配置的模型服务。调用失败时，弹窗会用本地规则提供建议。
