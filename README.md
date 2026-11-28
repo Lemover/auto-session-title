@@ -8,14 +8,14 @@
 
 ## 从 GitHub 安装
 
-需要 Paseo 0.16.1 或更高版本，且 daemon 的 `PATH` 中能找到 `paseo`。仓库发布后，把 `OWNER` 换成发布者的 GitHub 用户名或组织名，在连接目标 daemon 的 Paseo CLI 中执行。
+需要 Paseo 0.16.1 或更高版本，且 daemon 的 `PATH` 中能找到 `paseo`。在连接目标 daemon 的 Paseo CLI 中执行。
 
 ```sh
-paseo plugin install github:OWNER/paseo-session-titles
+paseo plugin install github:Lemover/auto-session-title
 paseo plugin ls session-titles
 ```
 
-也可以把同一个 `github:OWNER/paseo-session-titles` 填入支持 GitHub 来源的 Paseo 插件安装入口。
+也可以把 `github:Lemover/auto-session-title` 填入支持 GitHub 来源的 Paseo 插件安装入口。
 
 ## 从本地源码安装
 
