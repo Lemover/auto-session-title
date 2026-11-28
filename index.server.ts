@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
-import { generateTaskTitle } from "./server/dsh-title.ts";
+import { generateTitleSuggestion } from "./server/dsh-title.ts";
 import { directoryLabel, formatTitle, readPrompt } from "./server/title.ts";
 import { confirmTitle, previewTitle } from "./shared/title-rpc.ts";
 
@@ -130,12 +130,12 @@ export default function contribute(server: PluginServerContext) {
       singleSessionWorkspace(paseo, target),
     ]);
     if (signal.aborted) return;
-    const directory = conversation.directory ?? directoryLabel(snapshot.cwd) ?? "workspace";
-    let task = conversation.task;
+    const defaultDirectory = directoryLabel(snapshot.cwd) ?? "workspace";
+    let { directory, task } = conversation;
     let notice: string | null = null;
     if (conversation.prompts.length > 0) {
       try {
-        task = await generateTaskTitle(conversation.prompts, signal);
+        ({ directory, task } = await generateTitleSuggestion(conversation.prompts, defaultDirectory, signal));
       } catch (error) {
         if (signal.aborted) return;
         notice = error instanceof Error && "code" in error && error.code === "ENOENT"
@@ -143,8 +143,9 @@ export default function contribute(server: PluginServerContext) {
           : "dsh could not generate a title. Using local title rules.";
       }
     }
+    const label = (directory && directoryLabel(directory)) || defaultDirectory;
     await push({
-      suggestion: task ? formatTitle(directory, task) : null,
+      suggestion: task ? formatTitle(label, task) : null,
       currentTitle: snapshot.title ?? null,
       sidebarTitle: sidebar?.name ?? null,
       notice,
