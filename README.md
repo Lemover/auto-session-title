@@ -1,10 +1,14 @@
-# Paseo 会话自动命名
+# Paseo 会话命名
 
-在 Paseo 中发送任务后，插件会把会话标题更新为 `工作目录名: 任务短标题`。例如发送「你的工作目录是 xs-feature。请分析 `commit_w_delay` 的具体实现」，标题会变成 `xs-feature: 分析 commit_w_delay`。同一目录里处理不同任务的会话会各自更新标题。
+1. 在当前会话的输入框上方，点击 **Session title**。
+2. 检查预填的标题，例如 `xs-feature: 分析 commit_w_delay`。可直接修改输入框里的文字。
+3. 点击 **Confirm** 保存，或点击 **Cancel** 退出编辑。
 
-插件优先使用提示词中最近明确指定的工作目录，例如「工作目录为 `/work/xs-feature`」或 `cwd: xs-feature`。这项指定会沿用到后续消息。未指定时使用该会话的默认工作目录名。发送「工作目录是默认工作目录」可恢复默认目录。目录值包含空格时，请用反引号或引号括住。
+插件用本地规则从当前会话的用户消息提取最近一条明确的任务描述。发过「你的工作目录是 xs-feature。请分析 `commit_w_delay` 的具体实现」后，建议标题为 `xs-feature: 分析 commit_w_delay`。「继续」这类回复会沿用之前的明确任务。
 
-插件用本地规则从近期用户消息里提取最近一条明确的任务描述。「继续」或「解释一下这个」这类依赖上下文的消息会保留原任务。标题最多 60 个字符。已有会话继续发送消息后也会更新。
+标题前缀采用最近明确指定的目录，例如「工作目录为 `/work/xs-feature`」或 `cwd: xs-feature`。未指定时使用会话的默认工作目录名。发送「工作目录是默认工作目录」可恢复默认目录。目录值包含空格时，请用反引号或引号括住。
+
+确认后更新当前会话标签。如果工作区只有这个会话，侧栏条目也使用同一个标题。同一工作区中的多个会话各自使用独立的标签。
 
 ## 从 GitHub 安装
 
@@ -25,4 +29,4 @@ paseo plugin ls session-titles
 paseo plugin install "$PWD"
 ```
 
-本地源码有更新时执行 `paseo plugin reload session-titles`。从 GitHub 安装的版本可执行 `paseo plugin update session-titles` 检查和应用更新。需要暂停自动命名时执行 `paseo plugin disable session-titles`，恢复时执行 `paseo plugin enable session-titles`。
+本地源码有更新时执行 `paseo plugin reload session-titles`。从 GitHub 安装的版本可执行 `paseo plugin update session-titles` 检查和应用更新。

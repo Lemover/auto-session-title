@@ -1,7 +1,7 @@
 {
   "id": "session-titles",
   "name": "Session Titles",
-  "description": "Name sessions from their working directory and recent user tasks.",
+  "description": "Preview and edit a suggested session title from the composer.",
   "requirements": {
     "paseo": ">=0.16.1"
   }

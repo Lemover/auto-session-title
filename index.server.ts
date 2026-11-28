@@ -1,13 +1,15 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import type { PluginHandlerContext, PluginHookContext, PluginHookEvents, PluginServerContext } from "@getpaseo/plugin/server";
+import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import { directoryLabel, formatTitle, readPrompt } from "./server/title.ts";
+import { confirmTitle, previewTitle } from "./shared/title-rpc.ts";
 
-type AgentHandle = ReturnType<PluginHandlerContext["paseo"]["agents"]["ref"]>;
+type Paseo = PluginHandlerContext["paseo"];
+type AgentHandle = ReturnType<Paseo["agents"]["ref"]>;
 type TimelineOptions = NonNullable<Parameters<AgentHandle["timeline"]["refetch"]>[0]>;
-type Turn = PluginHookEvents["agent.turn.before"];
+type SessionTarget = { agentId: string; workspaceId: string };
 
-const STATE_KEY = "session-titles.state";
+const LEGACY_STATE_KEY = "session-titles.state";
 const exec = promisify(execFile);
 
 interface TitleState {
@@ -29,14 +31,11 @@ function readState(value: unknown): TitleState | undefined {
 
 async function readRecentPrompts(timeline: AgentHandle["timeline"], previous: TitleState | undefined) {
   let cursor: TimelineOptions["cursor"];
-  let newest: Pick<TitleState, "epoch" | "sequence"> | undefined;
   let directory: string | null | undefined;
   let task: string | null = null;
 
   function result() {
-    if (!newest) return;
     return {
-      ...newest,
       directory: directory === undefined ? previous?.directory ?? null : directory,
       task: task ?? previous?.task ?? null,
     };
@@ -55,7 +54,6 @@ async function readRecentPrompts(timeline: AgentHandle["timeline"], previous: Ti
     for (const entry of [...page.entries].reverse()) {
       if (entry.item.type !== "user_message") continue;
       if (previous?.epoch === epoch && entry.seqEnd <= previous.sequence) return result();
-      newest ??= { epoch, sequence: entry.seqEnd };
       const prompt = readPrompt(entry.item.text);
       if (directory === undefined) directory = prompt.directory;
       task ??= prompt.task;
@@ -80,52 +78,86 @@ async function renameAgent(id: string, title: string, signal: AbortSignal) {
       timeout: 15_000,
     });
   } catch {
-    throw new Error("The Paseo CLI could not update the agent name.");
+    throw new Error("The Paseo CLI could not rename this session.");
   }
 }
 
-async function updateTitle(id: string, paseo: PluginHandlerContext["paseo"], signal: AbortSignal) {
-  if (signal.aborted) return;
-  const agent = paseo.agents.ref(id);
-  const original = (await agent.refresh())?.agent;
-  if (!original || original.archivedAt) return;
-  const previous = readState(original.metadata?.[STATE_KEY]);
-  const state = await readRecentPrompts(agent.timeline, previous);
-  if (!state || signal.aborted) return;
-
-  const current = (await agent.refresh())?.agent;
-  if (!current || current.archivedAt || current.lastUserMessageAt !== original.lastUserMessageAt || signal.aborted) return;
-  const directory = state.directory ?? directoryLabel(current.cwd) ?? "workspace";
-  if (state.task && (state.task !== previous?.task || state.directory !== previous?.directory)) {
-    const title = formatTitle(directory, state.task);
-    if (current.title !== title && current.title === original.title) await renameAgent(id, title, signal);
+async function currentSession(paseo: Paseo, target: SessionTarget) {
+  const handle = paseo.agents.ref(target.agentId);
+  const snapshot = (await handle.refresh())?.agent;
+  if (!snapshot || snapshot.archivedAt || snapshot.background || snapshot.workspaceId !== target.workspaceId) {
+    throw new Error("This session is no longer open in this workspace.");
   }
-  if (!signal.aborted) await agent.setMetadata({ [STATE_KEY]: { ...state } });
+  return { handle, snapshot };
+}
+
+async function singleSessionWorkspace(paseo: Paseo, target: SessionTarget) {
+  let cursor: string | undefined;
+  let found = false;
+  do {
+    const page = await paseo.agents.list({ scope: "active", page: { limit: 200, cursor } });
+    for (const { agent } of page.entries) {
+      if (agent.workspaceId !== target.workspaceId || agent.archivedAt || agent.background) continue;
+      if (agent.id !== target.agentId) return null;
+      found = true;
+    }
+    const next = page.pageInfo.hasMore ? page.pageInfo.nextCursor : null;
+    if (page.pageInfo.hasMore && (!next || next === cursor)) return null;
+    cursor = next ?? undefined;
+  } while (cursor);
+  if (!found) return null;
+
+  const workspace = paseo.workspaces.ref(target.workspaceId);
+  const snapshot = await workspace.refresh();
+  return snapshot && !snapshot.archivingAt ? { workspace, name: snapshot.name } : null;
 }
 
 export default function contribute(server: PluginServerContext) {
   const lifetime = new AbortController();
-  const running = new Map<string, Promise<void>>();
+  const saving = new Set<string>();
 
-  async function onTurn({ agent }: Turn, { paseo }: PluginHookContext) {
-    if (agent.background || agent.parentAgentId || lifetime.signal.aborted) return;
-    const id = agent.id;
-    const job = (running.get(id) ?? Promise.resolve())
-      .then(() => updateTitle(id, paseo, lifetime.signal))
-      .catch((error: unknown) => {
-        if (!lifetime.signal.aborted) console.warn(`Could not name agent ${id}: ${String(error)}`);
-      });
-    running.set(id, job);
-    void job.then(() => {
-      if (running.get(id) === job) running.delete(id);
-    });
-  }
+  server.handle(previewTitle, async (target, { paseo }) => {
+    const { handle, snapshot } = await currentSession(paseo, target);
+    const previous = readState(snapshot.metadata?.[LEGACY_STATE_KEY]);
+    const [prompt, sidebar] = await Promise.all([
+      readRecentPrompts(handle.timeline, previous),
+      singleSessionWorkspace(paseo, target),
+    ]);
+    const directory = prompt.directory ?? directoryLabel(snapshot.cwd) ?? "workspace";
+    return {
+      suggestion: prompt.task ? formatTitle(directory, prompt.task) : null,
+      currentTitle: snapshot.title ?? null,
+      sidebarTitle: sidebar?.name ?? null,
+    };
+  });
 
-  const removeBefore = server.addHook("agent.turn.before", onTurn);
-  const removeAfter = server.addHook("agent.turn.after", onTurn);
-  return () => {
-    lifetime.abort();
-    removeBefore();
-    removeAfter();
-  };
+  server.handle(confirmTitle, async (input, { paseo }) => {
+    if (saving.has(input.agentId)) throw new Error("This session title is already being saved.");
+    saving.add(input.agentId);
+    try {
+      const { snapshot } = await currentSession(paseo, input);
+      const title = snapshot.title ?? null;
+      if (title !== input.title) {
+        if (title !== input.currentTitle) throw new Error("The session title changed. Reopen this editor and try again.");
+        await renameAgent(input.agentId, input.title, lifetime.signal);
+      }
+
+      if (input.sidebarTitle !== null && !lifetime.signal.aborted) {
+        try {
+          const sidebar = await singleSessionWorkspace(paseo, input);
+          if (sidebar?.name === input.sidebarTitle && !lifetime.signal.aborted) {
+            if (sidebar.name !== input.title) await sidebar.workspace.setTitle(input.title);
+            return { sidebarUpdated: true };
+          }
+        } catch {
+          console.warn(`Could not update the sidebar title for workspace ${input.workspaceId}.`);
+        }
+      }
+      return { sidebarUpdated: false };
+    } finally {
+      saving.delete(input.agentId);
+    }
+  });
+
+  return () => lifetime.abort();
 }
