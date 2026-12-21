@@ -73,9 +73,12 @@ function shorten(text: string, limit: number): string {
   return `${partialWord && lastSpace >= limit / 2 ? clipped.slice(0, lastSpace) : clipped}\u2026`;
 }
 
-export function formatTitle(directory: string, task: string): string {
+const MAX_TASK_LENGTH = 32;
+
+export function formatTitle(directory: string | null, task: string): string {
+  if (directory === null) return shorten(task, MAX_TASK_LENGTH);
   const characters = [...directory];
   const label = characters.length <= 30 ? directory
     : `${characters.slice(0, 14).join("")}\u2026${characters.slice(-15).join("")}`;
-  return `${label}: ${shorten(task, Math.min(32, 60 - [...label].length - 2))}`;
+  return `${label}: ${shorten(task, Math.min(MAX_TASK_LENGTH, 60 - [...label].length - 2))}`;
 }

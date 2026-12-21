@@ -97,25 +97,21 @@ async function currentSession(paseo: Paseo, target: SessionTarget) {
   return { handle, snapshot };
 }
 
-async function singleSessionWorkspace(paseo: Paseo, target: SessionTarget) {
+async function isOnlyActiveSession(paseo: Paseo, target: SessionTarget): Promise<boolean> {
   let cursor: string | undefined;
   let found = false;
   do {
     const page = await paseo.agents.list({ scope: "active", page: { limit: 200, cursor } });
     for (const { agent } of page.entries) {
       if (agent.workspaceId !== target.workspaceId || agent.archivedAt || agent.background) continue;
-      if (agent.id !== target.agentId) return null;
+      if (agent.id !== target.agentId) return false;
       found = true;
     }
     const next = page.pageInfo.hasMore ? page.pageInfo.nextCursor : null;
-    if (page.pageInfo.hasMore && (!next || next === cursor)) return null;
+    if (page.pageInfo.hasMore && (!next || next === cursor)) return false;
     cursor = next ?? undefined;
   } while (cursor);
-  if (!found) return null;
-
-  const workspace = paseo.workspaces.ref(target.workspaceId);
-  const snapshot = await workspace.refresh();
-  return snapshot && !snapshot.archivingAt ? { workspace, name: snapshot.name } : null;
+  return found;
 }
 
 export default function contribute(server: PluginServerContext) {
@@ -125,9 +121,10 @@ export default function contribute(server: PluginServerContext) {
   server.handle(previewTitle, async (target, { paseo, push, signal }) => {
     const { handle, snapshot } = await currentSession(paseo, target);
     const previous = readState(snapshot.metadata?.[LEGACY_STATE_KEY]);
-    const [conversation, sidebar] = await Promise.all([
+    const [conversation, workspace, onlySession] = await Promise.all([
       readConversation(handle.timeline, previous, signal),
-      singleSessionWorkspace(paseo, target),
+      paseo.workspaces.ref(target.workspaceId).refresh(),
+      isOnlyActiveSession(paseo, target),
     ]);
     if (signal.aborted) return;
     const defaultDirectory = directoryLabel(snapshot.cwd) ?? "workspace";
@@ -144,10 +141,12 @@ export default function contribute(server: PluginServerContext) {
       }
     }
     const label = (directory && directoryLabel(directory)) || defaultDirectory;
+    const workspaceDirectory = workspace?.workspaceDirectory ? directoryLabel(workspace.workspaceDirectory) : null;
+    const prefix = label === workspace?.name || label === workspaceDirectory ? null : label;
     await push({
-      suggestion: task ? formatTitle(label, task) : null,
+      suggestion: task ? formatTitle(prefix, task) : null,
       currentTitle: snapshot.title ?? null,
-      sidebarTitle: sidebar?.name ?? null,
+      sidebarTitle: onlySession && workspace && !workspace.archivingAt ? workspace.name : null,
       notice,
     });
   });
@@ -165,10 +164,13 @@ export default function contribute(server: PluginServerContext) {
 
       if (input.sidebarTitle !== null && !lifetime.signal.aborted) {
         try {
-          const sidebar = await singleSessionWorkspace(paseo, input);
-          if (sidebar?.name === input.sidebarTitle && !lifetime.signal.aborted) {
-            if (sidebar.name !== input.title) await sidebar.workspace.setTitle(input.title);
-            return { sidebarUpdated: true };
+          if (await isOnlyActiveSession(paseo, input)) {
+            const workspace = paseo.workspaces.ref(input.workspaceId);
+            const current = await workspace.refresh();
+            if (current?.name === input.sidebarTitle && !current.archivingAt && !lifetime.signal.aborted) {
+              if (current.name !== input.title) await workspace.setTitle(input.title);
+              return { sidebarUpdated: true };
+            }
           }
         } catch {
           console.warn(`Could not update the sidebar title for workspace ${input.workspaceId}.`);
